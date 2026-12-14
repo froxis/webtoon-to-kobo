@@ -105,19 +105,22 @@ def catalog_ui():
         else: chosen.pop(n,None)
         b.link_button("Oku",ep["url"])
     st.caption(f"{len(chosen)} bölüm seçildi. Seçimler sayfalar arasında korunur.")
-    return series["title"],sorted(chosen)
+    return series["title"], [chosen[n] for n in sorted(chosen)]
 
 def main():
     st.set_page_config(page_title='Webtoon to Kobo',page_icon='📚',layout='centered')
     st.title('Webtoon to Kobo'); st.caption('Clara Colour · 1072 × 1448 · Mobil dönüştürücü')
-    st.info('WEBTOON kataloğundan bölüm seçin. Dönüştürme için hak sahibinin sağladığı arşivi veya izinli görselleri kullanın. Resmi okuyucudan otomatik görsel çekilmez.')
+    st.info('WEBTOON kataloğundan seri ve bölüm seçin. İndirme izni olan açık bölümleri otomatik dönüştürün veya kendi izinli dosyalarınızı yükleyin.')
     selection=catalog_ui()
-    selected_title,selected_numbers=selection or (None,[])
+    selected_title,selected_episodes=selection or (None,[])
+    selected_numbers=[ep['number'] for ep in selected_episodes]
     st.divider()
     st.subheader('Kobo için dönüştür')
-    mode=st.radio('Kaynak',['İzinli bölüm arşivi (ZIP)','Manuel görsel yükleme'],horizontal=True)
+    mode=st.radio('Kaynak',['Otomatik indir ve dönüştür','İzinli bölüm arşivi (ZIP)','Manuel görsel yükleme'],horizontal=False)
     title=st.text_input('Kitap adı',selected_title or 'Webtoon',key='book_'+(selected_title or 'manual'))
     numbers=selected_numbers
+    if mode=='Otomatik indir ve dönüştür' and not selected_title:
+        st.info('Önce yukarıdan seri arayın ve seçin.'); return
     if not selected_title:
         a,b=st.columns(2); start=a.number_input('İlk bölüm',1,999,1); end=b.number_input('Son bölüm',1,999,10)
         numbers=list(range(start,end+1)) if start<=end and end-start<30 else []
@@ -125,7 +128,9 @@ def main():
     if len(numbers)>30: st.warning('Bir işlemde en fazla 30 bölüm seçin.'); return
     fmt=st.radio('Format',['KEPUB','EPUB','CBZ'],horizontal=True); smart=st.checkbox('Akıllı panel bölme',True); trim=st.checkbox('Kenar boşluklarını kırp',True); merge=st.checkbox('Tek kitapta birleştir',True)
     chapters=[]
-    if mode=='İzinli bölüm arşivi (ZIP)':
+    if mode=='Otomatik indir ve dönüştür':
+        st.caption('Yalnızca hak sahibinin indirmeye ve dönüştürmeye izin verdiği, herkese açık bölümler. Ücretsiz okuma tek başına indirme izni değildir. En fazla 10 bölüm / 100 MB kaynak veri.')
+    elif mode=='İzinli bölüm arşivi (ZIP)':
         st.caption('Yayıncının veya hak sahibinin sağladığı ZIP arşivini yükleyin. Klasörler bölüm numarası olmalı (örn. 1/001.jpg, 2/001.jpg). Seçilen bölümler otomatik ayrılır.')
         archive=st.file_uploader('İzinli ZIP arşivi',type=['zip'])
         if archive:
@@ -144,9 +149,15 @@ def main():
         for ch in numbers:
             fs=st.file_uploader(f'Bölüm {ch} — görseller',type=['jpg','jpeg','png','webp'],accept_multiple_files=True,key=f'ch{ch}')
             if fs: chapters.append((ch,sorted(fs,key=lambda f:natural(f.name))))
-    allowed=st.checkbox('Bu içerikleri dönüştürme iznim var.')
-    if st.button('Kobo için dönüştür',disabled=not(allowed and chapters and len(chapters)==len(numbers)),type='primary',use_container_width=True):
+    allowed=st.checkbox('Hak sahibinin bu içerikleri indirmeme ve dönüştürmeme izin verdiğini onaylıyorum.')
+    if st.button('Kobo için dönüştür',disabled=not(allowed and (bool(selected_episodes) and len(selected_episodes)<=10 if mode=='Otomatik indir ve dönüştür' else bool(chapters) and len(chapters)==len(numbers))),type='primary',use_container_width=True):
         try:
+            st.session_state.pop('results',None)
+            if mode=='Otomatik indir ve dönüştür':
+                from public_reader import download_episodes
+                bar=st.progress(0,text='Bölümler alınıyor…')
+                chapters=download_episodes(selected_episodes,allowed,lambda done,total:bar.progress(done/total,text=f'{done}/{total} bölüm alındı'))
+                bar.empty()
             with st.spinner('Sayfalar hazırlanıyor…'):
                 groups=[chapters] if merge else [[c] for c in chapters]; results=[]
                 for group in groups:
