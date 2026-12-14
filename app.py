@@ -48,11 +48,58 @@ def build(title,chapters,smart=True,trim=True,fmt='KEPUB'):
             z.writestr('OEBPS/content.opf',f'''<?xml version="1.0" encoding="UTF-8"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid" prefix="rendition: http://www.idpf.org/vocab/rendition/#"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="uid">urn:uuid:{ident}</dc:identifier><dc:title>{t}</dc:title><dc:language>en</dc:language><meta property="dcterms:modified">{modified}</meta><meta property="rendition:layout">pre-paginated</meta><meta property="rendition:spread">none</meta><meta property="rendition:orientation">portrait</meta></metadata><manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>{''.join(manifest)}</manifest><spine page-progression-direction="ltr">{''.join(spine)}</spine></package>''')
     return out.getvalue(),n
 
+def catalog_ui():
+    import catalog
+    st.subheader("WEBTOON kitap ara")
+    with st.form("search_form"):
+        query=st.text_input("Kitap veya seri adı",placeholder="Örn. unOrdinary")
+        submitted=st.form_submit_button("Ara",use_container_width=True)
+    if submitted and query.strip():
+        st.session_state.pop("series",None)
+        st.session_state.pop("catalog_results",None)
+        try:
+            with st.spinner("Seriler aranıyor…"):
+                st.session_state["catalog_results"]=catalog.search(query.strip())
+            if not st.session_state["catalog_results"]: st.warning("Sonuç bulunamadı veya kaynak erişimi sınırlı.")
+        except Exception as e: st.warning(f"Arama yapılamadı: {e}")
+    results=st.session_state.get("catalog_results",[])
+    if results:
+        for i,item in enumerate(results):
+            a,b=st.columns([1,3])
+            if item["cover"]: a.image(item["cover"],use_container_width=True)
+            b.write(item["title"])
+            if b.button("Seriyi seç",key=f"series_{i}"):
+                st.session_state["series"]=item
+                st.session_state.pop("episode_results",None)
+                st.session_state["episode_page"]=1
+    series=st.session_state.get("series")
+    if not series: return None
+    st.subheader(series["title"])
+    st.link_button("Resmi seri sayfası",series["url"])
+    page=st.number_input("Bölüm listesi sayfası (en yeni bölümler ilk sayfada)",1,1000,key="episode_page")
+    key=(series["url"],page)
+    if st.session_state.get("episode_key")!=key:
+        st.session_state["episode_key"]=key
+        st.session_state["episode_results"]=[]
+        try:
+            with st.spinner("Bölümler listeleniyor…"):
+                st.session_state["episode_results"]=catalog.episodes(series["url"],page)
+        except Exception as e: st.warning(f"Bölüm listesi alınamadı: {e}")
+    eps=st.session_state.get("episode_results",[])
+    if not eps: st.caption("Bu sayfada bölüm bulunamadı.")
+    for ep in eps:
+        st.link_button(f'{ep["number"]} · {ep["title"]}',ep["url"])
+    st.caption("Bölüm bağlantıları resmi okuyucuda açılır. Otomatik görsel indirme desteklenmiyor; izinli kaynak dosyalarını aşağıdan yükleyebilirsiniz.")
+    return series["title"]
+
 def main():
     st.set_page_config(page_title='Webtoon to Kobo',page_icon='📚',layout='centered')
     st.title('Webtoon to Kobo'); st.caption('Clara Colour · 1072 × 1448 · Mobil dönüştürücü')
     st.info('Yalnızca indirme ve dönüştürme izniniz olan görselleri yükleyin. WEBTOON bağlantısı referans içindir; siteden otomatik indirme yapılmaz.')
-    title=st.text_input('Kitap adı','Webtoon'); st.text_input('Kaynak bağlantısı (isteğe bağlı)')
+    selected_title=catalog_ui()
+    st.divider()
+    st.subheader('İzinli dosyaları dönüştür')
+    title=st.text_input('Kitap adı',selected_title or 'Webtoon',key='book_'+(selected_title or 'manual'))
     a,b=st.columns(2); start=a.number_input('İlk bölüm',1,999,1); end=b.number_input('Son bölüm',1,999,10)
     fmt=st.radio('Format',['KEPUB','EPUB','CBZ'],horizontal=True); smart=st.checkbox('Akıllı panel bölme',True); trim=st.checkbox('Kenar boşluklarını kırp',True); merge=st.checkbox('Tek kitapta birleştir',True)
     if end<start or end-start>29: st.error('Geçerli bir aralık seçin (en fazla 30 bölüm).'); return
