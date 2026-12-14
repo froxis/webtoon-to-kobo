@@ -87,28 +87,65 @@ def catalog_ui():
         except Exception as e: st.warning(f"Bölüm listesi alınamadı: {e}")
     eps=st.session_state.get("episode_results",[])
     if not eps: st.caption("Bu sayfada bölüm bulunamadı.")
+    selections=st.session_state.setdefault("selected_episodes",{})
+    chosen=selections.setdefault(series["url"],{})
+    prefix=f'pick_{series["url"]}_'
+    if st.button("Bu sayfadaki tüm bölümleri seç",key="select_page"):
+        for ep in eps:
+            chosen[ep["number"]]=ep
+            st.session_state[prefix+str(ep["number"])]=True
+    if st.button("Tüm seçimi kaldır",key="clear_selection"):
+        chosen.clear()
+        for k in list(st.session_state.keys()):
+            if k.startswith(prefix): st.session_state[k]=False
     for ep in eps:
-        st.link_button(f'{ep["number"]} · {ep["title"]}',ep["url"])
-    st.caption("Bölüm bağlantıları resmi okuyucuda açılır. Otomatik görsel indirme desteklenmiyor; izinli kaynak dosyalarını aşağıdan yükleyebilirsiniz.")
-    return series["title"]
+        a,b=st.columns([4,1])
+        n=ep["number"]
+        if a.checkbox(f'{n} · {ep["title"]}',value=n in chosen,key=prefix+str(n)): chosen[n]=ep
+        else: chosen.pop(n,None)
+        b.link_button("Oku",ep["url"])
+    st.caption(f"{len(chosen)} bölüm seçildi. Seçimler sayfalar arasında korunur.")
+    return series["title"],sorted(chosen)
 
 def main():
     st.set_page_config(page_title='Webtoon to Kobo',page_icon='📚',layout='centered')
     st.title('Webtoon to Kobo'); st.caption('Clara Colour · 1072 × 1448 · Mobil dönüştürücü')
-    st.info('Yalnızca indirme ve dönüştürme izniniz olan görselleri yükleyin. WEBTOON bağlantısı referans içindir; siteden otomatik indirme yapılmaz.')
-    selected_title=catalog_ui()
+    st.info('WEBTOON kataloğundan bölüm seçin. Dönüştürme için hak sahibinin sağladığı arşivi veya izinli görselleri kullanın. Resmi okuyucudan otomatik görsel çekilmez.')
+    selection=catalog_ui()
+    selected_title,selected_numbers=selection or (None,[])
     st.divider()
-    st.subheader('İzinli dosyaları dönüştür')
+    st.subheader('Kobo için dönüştür')
+    mode=st.radio('Kaynak',['İzinli bölüm arşivi (ZIP)','Manuel görsel yükleme'],horizontal=True)
     title=st.text_input('Kitap adı',selected_title or 'Webtoon',key='book_'+(selected_title or 'manual'))
-    a,b=st.columns(2); start=a.number_input('İlk bölüm',1,999,1); end=b.number_input('Son bölüm',1,999,10)
+    numbers=selected_numbers
+    if not selected_title:
+        a,b=st.columns(2); start=a.number_input('İlk bölüm',1,999,1); end=b.number_input('Son bölüm',1,999,10)
+        numbers=list(range(start,end+1)) if start<=end and end-start<30 else []
+    if not numbers: st.info('Önce bölüm seçin.'); return
+    if len(numbers)>30: st.warning('Bir işlemde en fazla 30 bölüm seçin.'); return
     fmt=st.radio('Format',['KEPUB','EPUB','CBZ'],horizontal=True); smart=st.checkbox('Akıllı panel bölme',True); trim=st.checkbox('Kenar boşluklarını kırp',True); merge=st.checkbox('Tek kitapta birleştir',True)
-    if end<start or end-start>29: st.error('Geçerli bir aralık seçin (en fazla 30 bölüm).'); return
     chapters=[]
-    for ch in range(start,end+1):
-        fs=st.file_uploader(f'Bölüm {ch} — görseller',type=['jpg','jpeg','png','webp'],accept_multiple_files=True,key=f'ch{ch}')
-        if fs: chapters.append((ch,sorted(fs,key=lambda f:natural(f.name))))
+    if mode=='İzinli bölüm arşivi (ZIP)':
+        st.caption('Yayıncının veya hak sahibinin sağladığı ZIP arşivini yükleyin. Klasörler bölüm numarası olmalı (örn. 1/001.jpg, 2/001.jpg). Seçilen bölümler otomatik ayrılır.')
+        archive=st.file_uploader('İzinli ZIP arşivi',type=['zip'])
+        if archive:
+            try:
+                with zipfile.ZipFile(archive) as z:
+                    infos=[i for i in z.infolist() if not i.is_dir() and i.filename.lower().endswith(('.jpg','.jpeg','.png','.webp'))]
+                    if len(infos)>3000 or sum(i.file_size for i in infos)>200*1024*1024: raise ValueError('Arşiv sınırı: 3000 görsel / 200 MB.')
+                    for ch in numbers:
+                        matched=[i for i in infos if len(i.filename.split('/'))>=2 and i.filename.split('/')[-2].isdigit() and int(i.filename.split('/')[-2])==ch]
+                        fs=[io.BytesIO(z.read(i)) for i in sorted(matched,key=lambda i:natural(i.filename))]
+                        if fs: chapters.append((ch,fs))
+                missing=set(numbers)-{ch for ch,_ in chapters}
+                if missing: st.warning('Arşivde bulunamayan bölümler: '+', '.join(map(str,sorted(missing))))
+            except Exception as e: st.error(f'Arşiv okunamadı: {e}'); chapters=[]
+    else:
+        for ch in numbers:
+            fs=st.file_uploader(f'Bölüm {ch} — görseller',type=['jpg','jpeg','png','webp'],accept_multiple_files=True,key=f'ch{ch}')
+            if fs: chapters.append((ch,sorted(fs,key=lambda f:natural(f.name))))
     allowed=st.checkbox('Bu içerikleri dönüştürme iznim var.')
-    if st.button('Kobo için dönüştür',disabled=not(allowed and chapters),type='primary',use_container_width=True):
+    if st.button('Kobo için dönüştür',disabled=not(allowed and chapters and len(chapters)==len(numbers)),type='primary',use_container_width=True):
         try:
             with st.spinner('Sayfalar hazırlanıyor…'):
                 groups=[chapters] if merge else [[c] for c in chapters]; results=[]
