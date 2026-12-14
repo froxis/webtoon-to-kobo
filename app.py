@@ -1,0 +1,76 @@
+import io, re, zipfile, uuid, datetime
+from xml.sax.saxutils import escape
+from PIL import Image, ImageOps
+import numpy as np
+import streamlit as st
+W,H=1072,1448
+Image.MAX_IMAGE_PIXELS=60_000_000
+
+def natural(s): return [int(x) if x.isdigit() else x.lower() for x in re.split(r'(\d+)',s)]
+def pages(files,smart,trim):
+    for f in files:
+        with Image.open(io.BytesIO(f.getvalue())) as src:
+            im=ImageOps.exif_transpose(src).convert('RGBA'); bg=Image.new('RGBA',im.size,'white'); bg.alpha_composite(im); im=bg.convert('RGB')
+        if trim:
+            box=ImageOps.invert(im.convert('L')).point(lambda x:255 if x>12 else 0).getbbox()
+            if box: im=im.crop(box)
+        im=im.resize((W,max(1,round(im.height*W/im.width))),Image.Resampling.LANCZOS)
+        y=0; gray=np.asarray(im.convert('L')) if smart else None
+        while y<im.height:
+            end=min(y+H,im.height)
+            if smart and end<im.height:
+                lo=y+int(H*.72); hi=end
+                score=(gray[lo:hi]>=245).mean(axis=1)
+                candidates=np.flatnonzero(score>=.98)
+                if len(candidates): end=lo+int(candidates[-1])+1
+            p=Image.new('RGB',(W,H),'white'); p.paste(im.crop((0,y,W,end)),(0,0)); b=io.BytesIO(); p.save(b,'JPEG',quality=90,optimize=True); yield b.getvalue(); y=end
+
+def build(title,chapters,smart=True,trim=True,fmt='KEPUB'):
+    out=io.BytesIO(); manifest=[]; spine=[]; nav=[]; n=0; ident=str(uuid.uuid4()); t=escape(title)
+    with zipfile.ZipFile(out,'w',zipfile.ZIP_DEFLATED) as z:
+        if fmt!='CBZ':
+            z.writestr('mimetype','application/epub+zip',compress_type=zipfile.ZIP_STORED)
+            z.writestr('META-INF/container.xml','<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>')
+        for ch,files in chapters:
+            first=n+1
+            for jpg in pages(files,smart,trim):
+                n+=1; name=f'p{n:05d}'
+                if fmt=='CBZ': z.writestr(name+'.jpg',jpg); continue
+                z.writestr('OEBPS/'+name+'.jpg',jpg)
+                span=f'<span class="koboSpan" id="kobo.1.1"><img src="{name}.jpg" alt="Page {n}"/></span>' if fmt=='KEPUB' else f'<img src="{name}.jpg" alt="Page {n}"/>'
+                z.writestr('OEBPS/'+name+'.xhtml',f'''<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>Page {n}</title><meta name="viewport" content="width={W},height={H}"/><style>html,body{{margin:0;padding:0;width:{W}px;height:{H}px;}} img{{display:block;width:{W}px;height:{H}px;}}</style></head><body>{span}</body></html>''')
+                manifest.extend([f'<item id="i{n}" href="{name}.jpg" media-type="image/jpeg"'+(' properties="cover-image"' if n==1 else '')+'/>',f'<item id="p{n}" href="{name}.xhtml" media-type="application/xhtml+xml"/>']); spine.append(f'<itemref idref="p{n}"/>')
+            if n>=first: nav.append(f'<li><a href="p{first:05d}.xhtml">Bölüm {ch}</a></li>')
+        if not n: raise ValueError('Görsel bulunamadı.')
+        if fmt!='CBZ':
+            z.writestr('OEBPS/nav.xhtml','<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>İçindekiler</title></head><body><nav epub:type="toc"><h1>İçindekiler</h1><ol>'+''.join(nav)+'</ol></nav></body></html>')
+            modified=datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+            z.writestr('OEBPS/content.opf',f'''<?xml version="1.0" encoding="UTF-8"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid" prefix="rendition: http://www.idpf.org/vocab/rendition/#"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="uid">urn:uuid:{ident}</dc:identifier><dc:title>{t}</dc:title><dc:language>en</dc:language><meta property="dcterms:modified">{modified}</meta><meta property="rendition:layout">pre-paginated</meta><meta property="rendition:spread">none</meta><meta property="rendition:orientation">portrait</meta></metadata><manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>{''.join(manifest)}</manifest><spine page-progression-direction="ltr">{''.join(spine)}</spine></package>''')
+    return out.getvalue(),n
+
+def main():
+    st.set_page_config(page_title='Webtoon to Kobo',page_icon='📚',layout='centered')
+    st.title('Webtoon to Kobo'); st.caption('Clara Colour · 1072 × 1448 · Mobil dönüştürücü')
+    st.info('Yalnızca indirme ve dönüştürme izniniz olan görselleri yükleyin. WEBTOON bağlantısı referans içindir; siteden otomatik indirme yapılmaz.')
+    title=st.text_input('Kitap adı','Webtoon'); st.text_input('Kaynak bağlantısı (isteğe bağlı)')
+    a,b=st.columns(2); start=a.number_input('İlk bölüm',1,999,1); end=b.number_input('Son bölüm',1,999,10)
+    fmt=st.radio('Format',['KEPUB','EPUB','CBZ'],horizontal=True); smart=st.checkbox('Akıllı panel bölme',True); trim=st.checkbox('Kenar boşluklarını kırp',True); merge=st.checkbox('Tek kitapta birleştir',True)
+    if end<start or end-start>29: st.error('Geçerli bir aralık seçin (en fazla 30 bölüm).'); return
+    chapters=[]
+    for ch in range(start,end+1):
+        fs=st.file_uploader(f'Bölüm {ch} — görseller',type=['jpg','jpeg','png','webp'],accept_multiple_files=True,key=f'ch{ch}')
+        if fs: chapters.append((ch,sorted(fs,key=lambda f:natural(f.name))))
+    allowed=st.checkbox('Bu içerikleri dönüştürme iznim var.')
+    if st.button('Kobo için dönüştür',disabled=not(allowed and chapters),type='primary',use_container_width=True):
+        try:
+            with st.spinner('Sayfalar hazırlanıyor…'):
+                groups=[chapters] if merge else [[c] for c in chapters]; results=[]
+                for group in groups:
+                    name=title if merge else f'{title} - {group[0][0]}'
+                    data,n=build(name,group,smart,trim,fmt); safe=re.sub(r'[^\w .-]','_',name).strip(' .') or 'webtoon'; ext={'KEPUB':'.fxl.kepub.epub','EPUB':'.epub','CBZ':'.cbz'}[fmt]; results.append((safe+ext,data,n))
+                st.session_state['results']=results
+        except Exception as e: st.error(f'Dönüştürme başarısız: {e}')
+    for name,data,n in st.session_state.get('results',[]):
+        st.download_button(f'İndir: {name} ({n} sayfa)',data,name,mime='application/octet-stream')
+    st.subheader('Wi-Fi ile Kobo’ya aktar'); st.markdown('1. Kobo: Daha Fazla → Beta Özellikleri → Web Tarayıcısı.\n2. Kobo ve telefonda [send.djazz.se](https://send.djazz.se/) açın.\n3. Kobo kodunu telefona girin ve indirdiğiniz dosyayı yükleyin.\n4. Kobo’da indirmeyi onaylayın. KEPUB zaten oluşturulduğundan ek dönüştürme seçeneğini kapatın (varsa).')
+if __name__=='__main__': main()
