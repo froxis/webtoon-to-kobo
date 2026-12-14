@@ -116,19 +116,24 @@ def main():
     selected_numbers=[ep['number'] for ep in selected_episodes]
     st.divider()
     st.subheader('Kobo için dönüştür')
-    mode=st.radio('Kaynak',['Otomatik indir ve dönüştür','Safari Web Archive (.webarchive)','İzinli bölüm arşivi (ZIP)','Manuel görsel yükleme'],horizontal=False)
+    mode=st.radio('Kaynak',['Otomatik indir ve dönüştür','Playwright (açık lisanslı kaynak)','Safari Web Archive (.webarchive)','İzinli bölüm arşivi (ZIP)','Manuel görsel yükleme'],horizontal=False)
     title=st.text_input('Kitap adı',selected_title or 'Webtoon',key='book_'+(selected_title or 'manual'))
     numbers=selected_numbers
+    browser_mode=mode=='Playwright (açık lisanslı kaynak)'
     if mode=='Otomatik indir ve dönüştür' and not selected_title:
         st.info('Önce yukarıdan seri arayın ve seçin.'); return
-    if not selected_title and mode!='Safari Web Archive (.webarchive)':
+    if not selected_title and mode!='Safari Web Archive (.webarchive)' and not browser_mode:
         a,b=st.columns(2); start=a.number_input('İlk bölüm',1,999,1); end=b.number_input('Son bölüm',1,999,10)
         numbers=list(range(start,end+1)) if start<=end and end-start<30 else []
-    if not numbers and mode!='Safari Web Archive (.webarchive)': st.info('Önce bölüm seçin.'); return
-    if len(numbers)>30: st.warning('Bir işlemde en fazla 30 bölüm seçin.'); return
+    if not numbers and mode!='Safari Web Archive (.webarchive)' and not browser_mode: st.info('Önce bölüm seçin.'); return
+    if len(numbers)>30 and not browser_mode: st.warning('Bir işlemde en fazla 30 bölüm seçin.'); return
     fmt=st.radio('Format',['KEPUB','EPUB','CBZ'],horizontal=True); smart=st.checkbox('Akıllı panel bölme',True); trim=st.checkbox('Kenar boşluklarını kırp',True); merge=st.checkbox('Tek kitapta birleştir',True)
     chapters=[]
-    if mode=='Safari Web Archive (.webarchive)':
+    if browser_mode:
+        st.caption('Bu mod yalnızca açık lisanslı Pepper&Carrot sayfalarını destekler. WEBTOON erişim reddi için alternatif indirme yolu değildir. Her satıra bir bölüm bağlantısı, okuma sırasına göre girin.')
+        urls=[u.strip() for u in st.text_area('İzinli bölüm bağlantıları',placeholder='https://www.peppercarrot.com/...').splitlines() if u.strip()]
+        if len(urls)>3: st.warning('Tarayıcı modunda bir işlemde en fazla 3 bölüm.')
+    elif mode=='Safari Web Archive (.webarchive)':
         st.caption('Yalnızca dışa aktarma izniniz olan arşivleri yükleyin. Dosyalar çevrimdışı ayrıştırılır; eksik görseller internetten tamamlanmaz. Arşiv kişisel sayfa verileri içerebilir; yüklemeden önce kontrol edin.')
         archives=st.file_uploader('Safari arşivleri',type=['webarchive'],accept_multiple_files=True)
         if archives:
@@ -180,10 +185,24 @@ def main():
             fs=st.file_uploader(f'Bölüm {ch} — görseller',type=['jpg','jpeg','png','webp'],accept_multiple_files=True,key=f'ch{ch}')
             if fs: chapters.append((ch,sorted(fs,key=lambda f:natural(f.name))))
     allowed=st.checkbox('Hak sahibinin bu içerikleri indirmeme ve dönüştürmeme izin verdiğini onaylıyorum.')
-    if st.button('Kobo için dönüştür',disabled=not(allowed and (bool(selected_episodes) and len(selected_episodes)<=10 if mode=='Otomatik indir ve dönüştür' else bool(chapters) and len(chapters)==len(numbers))),type='primary',use_container_width=True):
+    if st.button('Kobo için dönüştür',disabled=not(allowed and (0<len(urls)<=3 if browser_mode else bool(selected_episodes) and len(selected_episodes)<=10 if mode=='Otomatik indir ve dönüştür' else bool(chapters) and len(chapters)==len(numbers))),type='primary',use_container_width=True):
         try:
             st.session_state.pop('results',None)
-            if mode=='Otomatik indir ve dönüştür':
+            if browser_mode:
+                from browser_archive import capture
+                chapters=[]; saved=[]
+                st.session_state.pop('browser_archives',None)
+                bar=st.progress(0,text='İzinli sayfalar arşivleniyor…')
+                for i,url in enumerate(urls,1):
+                    archive,files=capture(url)
+                    chapters.append((i,files))
+                    saved.append((f'episode_{i}.webarchive',archive))
+                    if sum(len(data) for _,data in saved)>100*1024*1024:
+                        raise ValueError('Toplam arşiv sınırı 100 MB.')
+                    bar.progress(i/len(urls))
+                st.session_state['browser_archives']=saved
+                bar.empty()
+            elif mode=='Otomatik indir ve dönüştür':
                 from public_reader import download_episodes
                 bar=st.progress(0,text='Bölümler alınıyor…')
                 chapters=download_episodes(selected_episodes,allowed,lambda done,total:bar.progress(done/total,text=f'{done}/{total} bölüm alındı'))
@@ -195,6 +214,9 @@ def main():
                     data,n=build(name,group,smart,trim,fmt); safe=re.sub(r'[^\w .-]','_',name).strip(' .') or 'webtoon'; ext={'KEPUB':'.fxl.kepub.epub','EPUB':'.epub','CBZ':'.cbz'}[fmt]; results.append((safe+ext,data,n))
                 st.session_state['results']=results
         except Exception as e: st.error(f'Dönüştürme başarısız: {e}')
+    if browser_mode:
+        for name,data in st.session_state.get('browser_archives',[]):
+            st.download_button('Arşivi indir: '+name,data,name,mime='application/octet-stream')
     for name,data,n in st.session_state.get('results',[]):
         st.download_button(f'İndir: {name} ({n} sayfa)',data,name,mime='application/octet-stream')
     st.subheader('Wi-Fi ile Kobo’ya aktar'); st.markdown('1. Kobo: Daha Fazla → Beta Özellikleri → Web Tarayıcısı.\n2. Kobo ve telefonda [send.djazz.se](https://send.djazz.se/) açın.\n3. Kobo kodunu telefona girin ve indirdiğiniz dosyayı yükleyin.\n4. Kobo’da indirmeyi onaylayın. KEPUB zaten oluşturulduğundan ek dönüştürme seçeneğini kapatın (varsa).')
