@@ -116,19 +116,49 @@ def main():
     selected_numbers=[ep['number'] for ep in selected_episodes]
     st.divider()
     st.subheader('Kobo için dönüştür')
-    mode=st.radio('Kaynak',['Otomatik indir ve dönüştür','İzinli bölüm arşivi (ZIP)','Manuel görsel yükleme'],horizontal=False)
+    mode=st.radio('Kaynak',['Otomatik indir ve dönüştür','Safari Web Archive (.webarchive)','İzinli bölüm arşivi (ZIP)','Manuel görsel yükleme'],horizontal=False)
     title=st.text_input('Kitap adı',selected_title or 'Webtoon',key='book_'+(selected_title or 'manual'))
     numbers=selected_numbers
     if mode=='Otomatik indir ve dönüştür' and not selected_title:
         st.info('Önce yukarıdan seri arayın ve seçin.'); return
-    if not selected_title:
+    if not selected_title and mode!='Safari Web Archive (.webarchive)':
         a,b=st.columns(2); start=a.number_input('İlk bölüm',1,999,1); end=b.number_input('Son bölüm',1,999,10)
         numbers=list(range(start,end+1)) if start<=end and end-start<30 else []
-    if not numbers: st.info('Önce bölüm seçin.'); return
+    if not numbers and mode!='Safari Web Archive (.webarchive)': st.info('Önce bölüm seçin.'); return
     if len(numbers)>30: st.warning('Bir işlemde en fazla 30 bölüm seçin.'); return
     fmt=st.radio('Format',['KEPUB','EPUB','CBZ'],horizontal=True); smart=st.checkbox('Akıllı panel bölme',True); trim=st.checkbox('Kenar boşluklarını kırp',True); merge=st.checkbox('Tek kitapta birleştir',True)
     chapters=[]
-    if mode=='Otomatik indir ve dönüştür':
+    if mode=='Safari Web Archive (.webarchive)':
+        st.caption('Yalnızca dışa aktarma izniniz olan arşivleri yükleyin. Dosyalar çevrimdışı ayrıştırılır; eksik görseller internetten tamamlanmaz. Arşiv kişisel sayfa verileri içerebilir; yüklemeden önce kontrol edin.')
+        archives=st.file_uploader('Safari arşivleri',type=['webarchive'],accept_multiple_files=True)
+        if archives:
+            try:
+                from webarchive_reader import read_archive
+                if len(archives)>30 or sum(f.size for f in archives)>100*1024*1024: raise ValueError('Toplam sınır: 30 arşiv / 100 MB.')
+                parsed=[]
+                for f in sorted(archives,key=lambda f:natural(f.name)):
+                    ep,label,fs=read_archive(f.getvalue())
+                    parsed.append((f,ep,label,fs))
+                known=[ep for _,ep,_,_ in parsed if ep is not None]
+                if len(known)!=len(set(known)): raise ValueError('Aynı bölüm numarasına ait birden fazla arşiv var.')
+                used=set(known)
+                for i,(f,ep,label,fs) in enumerate(parsed):
+                    if ep is None:
+                        ep=next(j for j in range(1,1000) if j not in used)
+                        ep=st.number_input(f'{f.name} — bölüm numarası',1,9999999,ep,key=f'archive_num_{i}_{f.name}')
+                        if ep in used: raise ValueError('Bölüm numaraları benzersiz olmalı.')
+                        used.add(ep)
+                    if not selected_numbers or ep in selected_numbers:
+                        chapters.append((ep,fs))
+                        st.write(f'Bölüm {ep} · {len(fs)} görsel · {f.name}')
+                        st.image(fs[0].getvalue(),caption='İlk görsel — sıra ve içeriği kontrol edin',width=180)
+                chapters.sort(key=lambda c:c[0])
+                numbers=selected_numbers or [ep for ep,_ in chapters]
+                missing=set(numbers)-{ep for ep,_ in chapters}
+                if missing: st.warning('Eksik bölümler: '+', '.join(map(str,sorted(missing))))
+            except Exception as e:
+                st.error(f'Arşiv okunamadı: {e}'); chapters=[]
+    elif mode=='Otomatik indir ve dönüştür':
         st.caption('Yalnızca hak sahibinin indirmeye ve dönüştürmeye izin verdiği, herkese açık bölümler. Ücretsiz okuma tek başına indirme izni değildir. En fazla 10 bölüm / 100 MB kaynak veri.')
     elif mode=='İzinli bölüm arşivi (ZIP)':
         st.caption('Yayıncının veya hak sahibinin sağladığı ZIP arşivini yükleyin. Klasörler bölüm numarası olmalı (örn. 1/001.jpg, 2/001.jpg). Seçilen bölümler otomatik ayrılır.')
